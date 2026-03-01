@@ -1,392 +1,369 @@
 
 # Terraform AWS Infrastructure (Modules + Environments) — Real “Ops” IaC Project
 
-A real-world Infrastructure-as-Code project where I use **Terraform modules** + **separate environments (dev/prod)** to provision AWS infrastructure **consistently, safely, and repeatably**—the same way an ops team does it.
+## Context
 
-This repo follows best practices like **remote Terraform state** stored in **S3** with **DynamoDB state locking** so there are **no team conflicts**.
+In a real operations team, infrastructure should not be created manually every time someone needs a VPC, subnets, EC2 instances, or a load balancer. That approach becomes messy very fast, especially when the same setup must exist in more than one environment like **dev** and **prod**.
+
+In this project, I use **Terraform modules** and **separate environments** to provision AWS infrastructure in a way that is **consistent, reusable, and easy to manage**. I also use **remote Terraform state in S3** with **DynamoDB locking** so the infrastructure can be managed more safely in a team setting.
+
+This project reflects how an ops team would manage infrastructure in a real company: standard structure, repeatable deployments, safer change control, and easier recovery.
 
 ---
 
 ## Problem
 
-In real operations, manually creating AWS resources (VPCs, subnets, security groups, EC2, load balancers, etc.) causes:
+When AWS resources are created manually in the console, teams often run into the same problems:
 
-- **Configuration drift** (changes happen and nobody remembers what)
-- **Inconsistent environments** (dev ≠ staging ≠ prod)
-- **Slow rebuilds** (incident recovery takes too long)
-- **No clean audit trail** (hard to prove what was deployed)
-- **Risky changes** (one wrong click can break production)
+* **Configuration drift** because changes happen manually and are not tracked well
+* **Environment inconsistency** because dev and prod are built differently
+* **Slow recovery** because rebuilding infrastructure takes too much time during incidents
+* **Poor visibility** because it is hard to know what was deployed and when
+* **Risky production changes** because one wrong manual update can affect live systems
+* **Team conflicts** when more than one person works on the same Terraform state locally
+
+These problems make operations slower, less reliable, and harder to troubleshoot.
 
 ---
 
 ## Solution
 
-I built this AWS infrastructure using **Terraform** so infrastructure is:
+To solve this, I built the infrastructure using **Terraform** with a **modules + environments** design.
 
-- **Version-controlled** (Git tracks every change)
-- **Repeatable** (same code → same results every time)
-- **Modular** (reusable modules: network, alb, compute)
-- **Safe for ops** (plan before apply + remote state locking)
-- **Easy to rebuild** (fast environment recreation during incidents)
+The solution includes:
 
-My ops workflow:
+* **Reusable Terraform modules** for common infrastructure components
+* **Separate dev and prod environments**
+* **Remote state stored in S3**
+* **DynamoDB locking** to prevent Terraform state conflicts
+* **Version-controlled infrastructure** so every change is tracked in Git
+* **Repeatable deployment flow** so environments can be recreated safely
 
-1. Write/change Terraform code
-2. Run **terraform fmt/validate**
-3. Run **terraform plan** (review changes)
-4. Run **terraform apply** (provision)
-5. Validate using AWS CLI + browser test (ALB DNS)
-6. Remote state + locking (S3 + DynamoDB)
-7. Destroy cleanly when needed
+This makes the infrastructure easier to manage, easier to review, and easier to rebuild when needed.
 
 ---
 
-## What this project deploys
+## Architecture
 
-**AWS resources (per environment):**
+This project deploys AWS infrastructure with the following design:
 
-- **VPC**
-  - 2 public subnets (ALB)
-  - 2 private subnets (EC2 app instances)
-  - Internet Gateway + public route table
-  - (Optional) NAT Gateway for private outbound traffic (recommended for prod; disabled for labs)
-- **Application Load Balancer (Public)**
-  - Listener on port 80
-  - Target group health checks
-- **Compute**
-  - Launch Template
-  - Auto Scaling Group in private subnets
-  - NGINX demo app via user_data
-- **Remote Terraform state**
-  - S3 bucket (versioned)
-  - DynamoDB table (state locking)
-
----
-
-## Architecture Diagram
+* A **VPC**
+* **2 public subnets** for the Application Load Balancer
+* **2 private subnets** for application EC2 instances
+* **Internet Gateway** for public access
+* **Application Load Balancer**
+* **Launch Template**
+* **Auto Scaling Group**
+* **NGINX demo application**
+* **S3 bucket** for remote Terraform state
+* **DynamoDB table** for Terraform state locking
 
 ![Architecture Diagram](screenshots/architecture.png)
 
-> This diagram shows Terraform provisioning AWS infrastructure using a remote state backend (S3 for storing state and DynamoDB for locking), creating a VPC with public and private subnets where users reach the private EC2 app through a public Application Load Balancer.
+> This architecture shows Terraform provisioning AWS infrastructure through reusable modules while using S3 and DynamoDB for remote state management and locking. Traffic reaches the application through the public ALB, while the application instances remain in private subnets.
 
 ---
 
-## Repo structure (Modules + Environments)
+## Workflow
 
-```text
-terraform-aws-infra/
-├── modules/
-│   ├── network/        # VPC + subnets + routes (+ optional NAT)
-│   ├── alb/            # ALB + listener + target group + ALB SG
-│   └── compute/        # Launch template + ASG + App SG + user_data
-├── envs/
-│   ├── dev/            # dev environment (own tfstate)
-│   └── prod/           # prod environment (own tfstate)
-└── screenshots/
-```
+## 1. Build a clean modules + environments structure
 
-**Screenshot — Repo structure (modules + envs)**
+**Goal:** organize the infrastructure the way a real ops team would manage it, with reusable modules and separate environment folders.
+
+This project is structured so that shared logic lives inside modules, while environment-specific values are handled in **dev** and **prod** folders.
+
 ![Modules + envs structure](screenshots/01-modules-env-structure.png)
 
----
-
-## Prerequisites
-
-* AWS account + IAM user/role with permissions for: VPC, EC2, ELBv2, AutoScaling, S3, DynamoDB
-* AWS CLI installed and configured
-* Terraform installed
-
-Check versions:
-
-```bash
-aws --version
-terraform version
-```
+**What this screenshot should show:** the repository layout with `modules/`, `envs/dev`, `envs/prod`, and `screenshots/`.
 
 ---
 
-## Step-by-step CLI 
+## 2. Create remote Terraform state storage
 
-### 1) Create the project structure
+**Goal:** make sure Terraform state is not stored only on a local machine.
 
-```bash
-mkdir -p terraform-aws-infra/{modules,envs/dev,envs/prod,screenshots}
-cd terraform-aws-infra
-```
+I created an S3 bucket to store Terraform state remotely. This is important because it keeps the state file centralized and safer for team usage.
 
-What I’m doing: building a real ops repo layout with **modules** and **per-env deployments**.
-
----
-
-### 2) Configure AWS authentication
-
-```bash
-aws configure
-aws sts get-caller-identity
-```
-
-What I’m checking: I confirm I’m logged into the correct AWS account before deploying anything.
-
----
-
-### 3) Create remote state + locking (S3 + DynamoDB) (one time)
-
-#### 3.1 Create an S3 bucket for Terraform state (us-east-1)
-
-Replace `YOUR_BUCKET_NAME` with a globally unique bucket name.
-
-```bash
-aws s3api create-bucket \
-  --bucket lily2026-s3-bucket \
-  --region us-east-1
-```
-
-Enable versioning (best practice):
-
-```bash
-aws s3api put-bucket-versioning \
-  --bucket lily2026-s3-bucket  \
-  --versioning-configuration Status=Enabled
-```
-
-(Optional but recommended) Enable encryption:
-
-```bash
-aws s3api put-bucket-encryption \
-  --bucket lily2026-s3-bucket  \
-  --server-side-encryption-configuration '{
-    "Rules": [{
-      "ApplyServerSideEncryptionByDefault": {
-        "SSEAlgorithm": "AES256"
-      }
-    }]
-  }'
-```
-
-**Screenshot — S3 backend bucket created (state storage)**
 ![S3 backend bucket](screenshots/02-backend-s3-created.png)
 
+**What this screenshot should show:** the S3 backend bucket successfully created and ready to store Terraform state.
+
 ---
 
-#### 3.2 Create DynamoDB table for state locking (no team conflicts)
+## 3. Add Terraform state locking
 
-```bash
-aws dynamodb create-table \
-  --table-name terraform-state-lock \
-  --attribute-definitions AttributeName=LockID,AttributeType=S \
-  --key-schema AttributeName=LockID,KeyType=HASH \
-  --billing-mode PAY_PER_REQUEST
-```
+**Goal:** prevent two Terraform runs from changing infrastructure at the same time.
 
-Verify:
+I created a DynamoDB lock table so Terraform can lock the state during plan/apply operations. This helps avoid corruption and team conflicts.
 
-```bash
-aws dynamodb describe-table --table-name terraform-state-lock --output table
-```
-
-**Screenshot — DynamoDB lock table created (state locking)**
 ![DynamoDB state lock](screenshots/03-dynamodb-lock-table.png)
 
+**What this screenshot should show:** the DynamoDB table used for Terraform state locking.
+
 ---
 
-## Deploy DEV (envs/dev)
+## 4. Initialize Terraform in the dev environment
 
-DEV has its **own backend** and **its own remote state file**:
+**Goal:** connect the dev environment to the remote backend and prepare Terraform to manage resources.
 
-* `key = envs/dev/terraform.tfstate`
+This step confirms that the dev environment is using the remote backend correctly.
 
-### 4) Initialize Terraform (DEV)
-
-```bash
-cd envs/dev
-terraform init -reconfigure -backend-config=backend.hcl
-```
-
-**Screenshot — DEV terraform init (remote backend)**
 ![Dev init](screenshots/04-dev-terraform-init.png)
 
----
-
-### 5) Validate + format (DEV)
-
-```bash
-terraform fmt -recursive
-terraform validate
-```
+**What this screenshot should show:** successful Terraform initialization in the dev environment using the backend configuration.
 
 ---
 
-### 6) Plan (DEV)
+## 5. Review the dev infrastructure plan
 
-```bash
-terraform plan -var-file=dev.tfvars -out tfplan
-```
+**Goal:** verify what Terraform is about to create before applying any change.
 
-**Screenshot — DEV terraform plan**
+This is an important ops habit because it helps catch mistakes before resources are provisioned.
+
 ![Dev plan](screenshots/05-dev-terraform-plan.png)
 
+**What this screenshot should show:** Terraform plan output for the dev environment.
+
 ---
 
-### 7) Apply (DEV)
+## 6. Deploy the dev environment
 
-```bash
-terraform apply tfplan
-```
+**Goal:** provision the AWS infrastructure for dev using Terraform.
 
-**Screenshot — DEV terraform apply**
+At this stage, Terraform creates the infrastructure defined by the modules and variables for the dev environment.
+
 ![Dev apply](screenshots/06-dev-terraform-apply.png)
 
+**What this screenshot should show:** successful Terraform apply for dev.
+
 ---
 
-### 8) Verify (DEV)
+## 7. Verify that the dev application is reachable
 
-Get the ALB DNS:
+**Goal:** confirm that the infrastructure is working end to end.
 
-```bash
-terraform output alb_dns_name
-```
+After deployment, I verify the ALB DNS in the browser to confirm traffic reaches the application successfully.
 
-Open the DNS in the browser and confirm the page loads.
-
-**Screenshot — DEV ALB DNS working (browser proof)**
 ![Dev ALB working](screenshots/07-dev-alb-working.png)
 
+**What this screenshot should show:** the application loading successfully through the dev ALB DNS.
+
 ---
 
-## Deploy PROD (envs/prod)
+## 8. Initialize Terraform in the prod environment
 
-PROD has its **own backend** and **its own remote state file**:
+**Goal:** prepare the prod environment with its own backend state path.
 
-* `key = envs/prod/terraform.tfstate`
+This keeps prod infrastructure separate from dev while reusing the same module design.
 
-### 9) Initialize Terraform (PROD)
-
-```bash
-cd ../prod
-terraform init -reconfigure -backend-config=backend.hcl
-```
-
-**Screenshot — PROD terraform init (remote backend)**
 ![Prod init](screenshots/08-prod-terraform-init.png)
 
+**What this screenshot should show:** successful Terraform initialization in the prod environment.
+
 ---
 
-### 10) Plan (PROD)
+## 9. Review the prod infrastructure plan
 
-```bash
-terraform plan -var-file=prod.tfvars -out tfplan
-```
+**Goal:** confirm the prod changes before deployment.
 
-**Screenshot — PROD terraform plan**
+This keeps production changes controlled and reviewable.
+
 ![Prod plan](screenshots/09-prod-terraform-plan.png)
 
+**What this screenshot should show:** Terraform plan output for the prod environment.
+
 ---
 
-### 11) Apply (PROD)
+## 10. Deploy the prod environment
 
-```bash
-terraform apply tfplan
-```
+**Goal:** provision production infrastructure with the same repeatable Terraform workflow.
 
-**Screenshot — PROD terraform apply**
+This demonstrates that the same design can be used consistently across environments.
+
 ![Prod apply](screenshots/10-prod-terraform-apply.png)
 
+**What this screenshot should show:** successful Terraform apply for prod.
+
 ---
 
-### 12) Verify (PROD)
+## 11. Verify that the prod application is reachable
 
-```bash
-terraform output alb_dns_name
-```
+**Goal:** confirm that production is running correctly through the load balancer.
 
-Open in browser → confirm it loads.
-
-**Screenshot — PROD ALB DNS working (browser proof)**
 ![Prod ALB working](screenshots/11-prod-alb-working.png)
 
+**What this screenshot should show:** the application loading successfully through the prod ALB DNS.
+
 ---
 
-**Screenshot — Remote state**
+## 12. Confirm remote state is being used correctly
+
+**Goal:** prove that Terraform state is managed remotely and not only from a local machine.
+
 ![Remote State](screenshots/12-remote-state.png)
 
----
-
-## Useful AWS CLI verification (optional proof)
-
-VPC:
-
-```bash
-aws ec2 describe-vpcs --query "Vpcs[*].{VpcId:VpcId,Cidr:CidrBlock}" --output table
-```
-
-Subnets:
-
-```bash
-aws ec2 describe-subnets --query "Subnets[*].{SubnetId:SubnetId,Cidr:CidrBlock,Az:AvailabilityZone}" --output table
-```
-
-Instances:
-
-```bash
-aws ec2 describe-instances --query "Reservations[*].Instances[*].{Id:InstanceId,State:State.Name,Type:InstanceType,PrivateIP:PrivateIpAddress}" --output table
-```
-
-ALB:
-
-```bash
-aws elbv2 describe-load-balancers --query "LoadBalancers[*].{Name:LoadBalancerName,DNS:DNSName,State:State.Code}" --output table
-```
+**What this screenshot should show:** the Terraform state stored remotely in S3.
 
 ---
 
-## Destroy (clean teardown)
+## Business Impact
 
-Destroy DEV:
+This project shows business value in several ways:
 
-```bash
-cd envs/dev
-terraform destroy -var-file=dev.tfvars
-```
+* **Faster infrastructure delivery** because environments can be deployed from code instead of manual setup
+* **Better consistency** because dev and prod follow the same design pattern
+* **Safer operations** because state locking reduces the chance of conflicting Terraform runs
+* **Easier recovery** because infrastructure can be rebuilt using the same codebase
+* **Better change tracking** because infrastructure changes are version-controlled
+* **Improved team collaboration** because remote state makes shared infrastructure management more reliable
 
-Destroy PROD:
-
-```bash
-cd ../prod
-terraform destroy -var-file=prod.tfvars
-```
-
-**Screenshot — Terraform destroy**
-![Destroy](screenshots/12-destroy.png)
-
-(Optional) Remove backend resources (lab only):
-
-```bash
-aws dynamodb delete-table --table-name terraform-state-lock
-aws s3 rb s3://YOUR_BUCKET_NAME --force
-```
-
----
-
-## Outcome
-
-At the end of this project:
-
-* I can provision AWS infrastructure **from scratch** using Terraform modules
-* I can deploy consistent environments using **envs/dev** and **envs/prod**
-* I follow real ops workflow: **init → fmt/validate → plan → apply → verify**
-* I use **remote state + DynamoDB locking** to prevent team conflicts
-* I can prove results using **CLI output + Terraform logs + browser validation**
-* I can destroy everything cleanly to control cost
+For an ops team, this means fewer manual mistakes, better deployment discipline, and a more reliable AWS foundation.
 
 ---
 
 ## Troubleshooting
 
-### 1) Error acquiring the state lock
+### 1. Terraform state lock error
 
-Cause: another Terraform process is running, or the lock didn’t clear.
+**Issue:** Terraform cannot acquire the lock.
 
-Fix:
+**Possible cause:** another Terraform session is already running, or a lock was left behind.
+
+**What to check:**
+
+* Make sure nobody else is running Terraform
+* Confirm the lock table is correct
+* Use force unlock only when you are sure the lock is stale
+
+---
+
+### 2. Access denied errors
+
+**Issue:** Terraform or AWS commands fail with permission errors.
+
+**Possible cause:** the IAM user or role does not have enough permissions for services like VPC, EC2, ELB, S3, or DynamoDB.
+
+**What to check:**
+
+* Confirm the active AWS identity
+* Review IAM permissions
+* Make sure the correct AWS profile is being used
+
+---
+
+### 3. Wrong environment state
+
+**Issue:** Terraform points to the wrong state or wrong environment.
+
+**Possible cause:** Terraform was run from the wrong folder or initialized with the wrong backend config.
+
+**What to check:**
+
+* Make sure you are in `envs/dev` when working on dev
+* Make sure you are in `envs/prod` when working on prod
+* Reinitialize Terraform if needed
+
+---
+
+### 4. ALB DNS does not load
+
+**Issue:** the browser cannot reach the application.
+
+**Possible cause:**
+
+* target group health checks are failing
+* security groups are blocking traffic
+* the web service on EC2 is not running correctly
+
+**What to check:**
+
+* ALB listener
+* target group health
+* EC2 instance state
+* security group rules
+* app startup behavior
+
+---
+
+### 5. Higher lab cost than expected
+
+**Issue:** costs are increasing during testing.
+
+**Possible cause:** long-running AWS resources like load balancers, EC2 instances, or optional NAT gateways.
+
+**What to check:**
+
+* destroy lab resources when finished
+* keep prod-like resources only when needed
+* review running services after testing
+
+---
+
+## Useful CLI
+
+These are useful commands for validation and troubleshooting.
+
+### Confirm AWS identity
+
+```bash
+aws sts get-caller-identity
+```
+
+### Check VPCs
+
+```bash
+aws ec2 describe-vpcs --query "Vpcs[*].{VpcId:VpcId,Cidr:CidrBlock}" --output table
+```
+
+### Check subnets
+
+```bash
+aws ec2 describe-subnets --query "Subnets[*].{SubnetId:SubnetId,Cidr:CidrBlock,Az:AvailabilityZone}" --output table
+```
+
+### Check EC2 instances
+
+```bash
+aws ec2 describe-instances --query "Reservations[*].Instances[*].{Id:InstanceId,State:State.Name,Type:InstanceType,PrivateIP:PrivateIpAddress}" --output table
+```
+
+### Check load balancers
+
+```bash
+aws elbv2 describe-load-balancers --query "LoadBalancers[*].{Name:LoadBalancerName,DNS:DNSName,State:State.Code}" --output table
+```
+
+### Check target health
+
+```bash
+aws elbv2 describe-target-health --target-group-arn <target-group-arn>
+```
+
+### Reinitialize Terraform backend
+
+```bash
+terraform init -reconfigure -backend-config=backend.hcl
+```
+
+### Validate Terraform code
+
+```bash
+terraform validate
+```
+
+### Format Terraform code
+
+```bash
+terraform fmt -recursive
+```
+
+### Review planned changes
+
+```bash
+terraform plan
+```
+
+### Force unlock Terraform state
 
 ```bash
 terraform force-unlock <LOCK_ID>
@@ -394,55 +371,20 @@ terraform force-unlock <LOCK_ID>
 
 ---
 
-### 2) AccessDenied / IAM permission errors
+## Cleanup
 
-Cause: IAM user/role doesn’t have enough permissions.
+When testing is finished, all resources should be cleaned up to avoid unnecessary AWS cost.
 
-Fix:
+Main cleanup targets:
 
-```bash
-aws sts get-caller-identity
-```
+* Auto Scaling Group
+* Launch Template
+* Load Balancer
+* Target Group
+* EC2 instances
+* VPC resources
+* S3 backend bucket
+* DynamoDB lock table
 
-Then confirm IAM policies allow actions for VPC/EC2/ELB/S3/DynamoDB.
-
----
-
-### 3) Wrong backend / wrong environment state
-
-Cause: using the wrong `backend.hcl` or wrong folder.
-
-Fix: always run terraform inside the correct env folder:
-
-```bash
-cd envs/dev   # or envs/prod
-terraform init -reconfigure -backend-config=backend.hcl
-```
-
----
-
-### 4) ALB DNS not loading
-
-Cause: target group failing health checks, security groups blocking traffic, instances not serving.
-
-Fix checklist:
-
-* ALB SG allows inbound **80** from your IP (or 0.0.0.0/0 for demo)
-* App SG allows inbound **80** from **ALB SG**
-* Target group health checks show **healthy**
-* User data installed nginx and started the service
-
----
-
-### 5) NAT Gateway cost too high
-
-Cause: NAT Gateway costs can add up in labs.
-
-Fix:
-
-* Set `enable_nat_gateway = false` in dev
-* Destroy resources immediately after testing
-
----
-
+Cleanup is an important part of ops work because it controls cost and keeps the environment tidy.
 
